@@ -2,7 +2,7 @@
 import {createServer} from 'node:http'
 import {readFileSync,writeFileSync,existsSync} from 'node:fs'
 import assert from 'node:assert/strict'
-import {seed,calculate,evaluate,analyze,day,overdue,draft} from './engine.mjs'
+import {seed,calculate,evaluate,analyze,conflicts,day,overdue,draft} from './engine.mjs'
 import {projection} from './pages.mjs'
 import {routes,claims} from './ui.mjs'
 let s=seed(),e=s.estates[0]
@@ -16,6 +16,22 @@ assert.ok(overdue({dueDate:day(-1),status:'Open'}))
 assert.ok(!overdue({dueDate:day(0),status:'Open'}))
 assert.ok(!draft(e,e.people[0]).draft.includes('Jamie'))
 assert.equal(analyze(e,'Beneficiary').facts.length,0)
+// Natural-language NLP & confidence tests
+let nlSavings=analyze(e,'Attorney','How much cash is in savings?')
+assert.ok(nlSavings.facts.some(f=>f.sourceIds.includes('DOC-02'))&&nlSavings.confidence.score>0)
+let nlWill=analyze(e,'Attorney','Who gets what from the will?')
+assert.ok(nlWill.facts.some(f=>f.sourceIds.includes('DOC-01')))
+let nlTax=analyze(e,'Attorney','What is the federal tax rate?')
+assert.equal(nlTax.summary,'Insufficient evidence')
+// Multi-asset conflict detection
+let s2=seed(),e2=s2.estates[0]
+e2.documents.push({id:'DOC-99',estateId:e2.id,type:'Statement',title:'Brokerage alt',version:1,text:'Brokerage $225,000 per alternate statement.',sourceStatus:'Synthetic record'})
+assert.ok(conflicts(e2).some(c=>c.category==='Brokerage'&&c.id==='DOC-99'))
+// Liquidity breakdown
+let rBase=calculate(e)
+assert.equal(rBase.nonProbate,12000000)
+assert.equal(rBase.illiquid,82500000)
+assert.equal(rBase.cashForObligationsShortfall,5000000)
 for(let cents=0;cents<501;cents++){
  e.assets[0].valueCents=62000000+cents
  let r=calculate(e)
@@ -27,7 +43,7 @@ if(!process.argv.includes('--browser'))process.exit()
 let server=createServer((req,res)=>{
  let url=req.url.split('?')[0],file=/^\/[\w.-]+$/.test(url)&&existsSync('.'+url)?'.'+url:'index.html'
  res.setHeader('Cache-Control','no-store')
- res.setHeader('Content-Type',({'mjs':'text/javascript','css':'text/css','svg':'image/svg+xml','json':'application/json'})[file.split('.').pop()]||'text/html')
+ res.setHeader('Content-Type',({'mjs':'text/javascript','css':'text/css','svg':'image/svg+xml','json':'application/json','md':'text/markdown; charset=utf-8'})[file.split('.').pop()]||'text/html')
  res.end(readFileSync(file))
 })
 await new Promise(r=>server.listen(4189,'127.0.0.1',r))
@@ -99,7 +115,13 @@ await change('share0','50');await click('calc')
 await click('why');await shows('Insufficient liquidity');await click('close')
 await open('/app/communications')
 await click('draft');await change('role','Attorney');await click('decision','message');await change('reason','Reviewed');await click('approve','message');await shows('Approved')
-await change('role','Beneficiary');await shows('Dear Alex Bennett');assert.ok(!await run("document.body.innerText.includes('Jamie')"))
+await change('role','Beneficiary');await shows('Dear Alex Bennett');assert.ok(!await run("[...document.querySelectorAll('main > section.card')].map(el=>el.innerText).join(' ').includes('Jamie')"))
+await change('beneficiary','NY-DEMO-026-P1');await shows('No approved personal update for Jamie Bennett');assert.ok(!await run("[...document.querySelectorAll('main > section.card')].map(el=>el.innerText).join(' ').includes('Alex')"))
+await change('role','Attorney')
+// Guided tour + /prompt check
+await open('/prompt');await until("document.getElementById('prompt')?.textContent.includes('VESTORA')");console.log('PASS /prompt renders MASTER_PROMPT.md')
+await open('/demo-user');await click('tour');await shows('1/6');for(let step=0;step<5;step++)await click('nextTour');await shows('6/6');await click('nextTour');console.log('PASS 6-step guided tour')
+await open('/app/intelligence');await change('query','How much cash is in savings?');await click('ask');await shows('Evidence confidence');await shows('DOC-02');console.log('PASS natural-language NLP & confidence')
 await change('role','Attorney')
 await open('/app/assets');await click('editAsset','NY-DEMO-026-A0');await change('amount','650000');await change('reference','Appraisal accepted');await run("document.getElementById('verified').checked=true");await click('saveAsset','NY-DEMO-026-A0');await shows('$980,000')
 await open('/app/communications');await shows('Pending')

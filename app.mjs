@@ -51,8 +51,8 @@ function modal(title,html){
  drawer.scrollTop=0
 }
 function invalidate(finance=true){
- if(finance){e.checks.accounting=false;e.distribution={...e.distribution,approvalStatus:'Pending',allocations:[],blockers:[]};view.calculated=false}
- e.filing.status='Pending';e.message.approvalStatus='Pending';e.message.draft='';e.stage='Review pending'
+ if(finance){e.checks.accounting=false;e.checks.inKindPlan=false;e.distribution={...e.distribution,approvalStatus:'Pending',allocations:[],blockers:[]};view.calculated=false}
+ e.filing.status='Pending';e.message.approvalStatus='Pending';e.message.draft='';e.approvedMessages={};e.stage='Review pending'
 }
 function sync(){e=s.estates.find(x=>x.id===s.selected);r=calculate(e);role=s.role}
 const status=()=>badge(r.eligible?'Ready for review':'Needs review',!r.eligible)
@@ -60,7 +60,19 @@ const issues=()=>r.blockers.map((b,i)=>`<div class="line"><span class="medal war
 const why=()=>btn('why','Why is distribution blocked? '+icon('chev'),'inline')
 const units=(arr)=>`<div class="units">${arr.map(([label,n,k,hint])=>`<div><div class="unitTitle">${icon(k)} ${label}</div><strong>${n}</strong>${hint?`<small>${hint}</small>`:''}</div>`).join('')}</div>`
 function financial(){
- return units([['Probate inventory',money(r.gross),'assets'],['Total deductions',money(r.cost),'wallet'],['Proposed balance',money(r.net),'distribution'],['Available cash',money(r.liquid),'layers']])
+ return units([['Probate inventory',money(r.gross),'assets',money(r.nonProbate)+' non-probate excluded'],['Obligations & reserves',money(r.cost),'wallet',r.cashForObligationsShortfall?money(r.cashForObligationsShortfall)+' cash shortfall':'Covered by cash'],['Proposed balance',money(r.net),'distribution',r.difference===0?'Reconciled ($0 diff)':'Preview pending'],['Available cash',money(r.liquid),'layers',money(r.illiquid)+' illiquid property']])
+}
+function lifecycle(){
+ const steps=[
+  ['Intake & will','/app/estates',true],
+  ['Petition packet','/app/filings',e.filing.status==='Approved'],
+  ['Appointment','/app/filings',e.authority===letters(e)&&!!e.appointmentDate],
+  ['Inventory & claims','/app/assets',e.assets.every(a=>a.verified&&a.ownership!=='Disputed')&&!e.obligations.some(o=>o.status==='Disputed')&&(!conflicts(e).length||!!e.checks.valuation)],
+  ['Accounting & payout','/app/distribution',!!e.checks.accounting&&e.distribution.approvalStatus==='Approved'],
+  ['Receipts & closure','/app/timeline',e.stage==='Closed']
+ ]
+ let firstOpen=steps.findIndex(x=>!x[2])
+ return `<nav class="lifecycle" aria-label="Estate administration progress">${steps.map(([label,href,done],i)=>link(href,`<span class="step-dot">${done?icon('check'):i+1}</span><span>${label}</span>`,done?'step done':i===firstOpen?'step current':'step')).join('')}</nav>`
 }
 const initials=()=>e.alias.split(' ').map(x=>x[0]).join('')
 function overview(home=false){
@@ -85,17 +97,29 @@ ${can('read')?overview(true):personal()}
 <div class="mast"><div><div class="kicker">Explore the platform</div><h2>Estate workflows</h2></div>${link('/features','All features '+icon('arrow'),'inline')}</div>${directory()}`
 }
 function personal(){
-let p=e.people[0],m=e.message
-return panel('Personal updates · '+esc(p.alias),m.approvalStatus==='Approved'&&m.recipientId===p.id?`<pre>${esc(m.draft)}</pre>`:'<p>No approved personal update yet.</p>')
+let p=e.people.find(x=>x.id===s.beneficiaryId)||e.people[0]
+let approved=e.approvedMessages?.[p.id]||(e.message.approvalStatus==='Approved'&&e.message.recipientId===p.id?e.message:null)
+let nextSteps=[]
+if(!e.authority)nextSteps.push('Awaiting court verification of '+letters(e)+'.')
+if(e.filing.status!=='Approved')nextSteps.push('Estate petition packet is under administrative review.')
+if(e.distribution.approvalStatus!=='Approved')nextSteps.push('Final accounting and distribution review are still in progress. No payment date is confirmed.')
+else nextSteps.push('Distribution review is complete. Receipt confirmation is required before simulated closure.')
+return `<section class="card"><div class="row"><div><div class="kicker">Scoped beneficiary portal</div><h2>Welcome, ${esc(p.alias)}</h2><small>Estate of ${esc(e.alias)} · ${e.id} · ${e.pathway} · Stage: ${esc(e.stage)}</small></div></div>
+<p>This view is strictly scoped to <b>${esc(p.alias)}</b>. Other beneficiaries’ identities, shares, internal drafts, and private communications are hidden.</p>
+${units([['Estate stage',esc(e.stage),'estates'],['Fiduciary authority',e.authority?'Verified':'Pending','filings'],['Petition status',esc(e.filing.status),'layers'],['Personal updates',approved?'1 approved':'None yet','communications']])}</section>
+${panel('Pending requests & estate progress',nextSteps.map(t=>`<p>• ${esc(t)}</p>`).join('')+'<small>Synthetic status summary only. Contact estate counsel for legal questions.</small>')}
+${panel('Approved personal communications · '+esc(p.alias),approved?`<h3>${esc(approved.subject||'Progress update')}</h3><pre>${esc(approved.draft)}</pre><small>Approved by reviewing attorney · Scoped exclusively to ${esc(p.alias)}.</small>`:`<p>No approved personal update for ${esc(p.alias)} yet. Updates appear here only after attorney approval.</p>`)}`
 }
 const docList=()=>panel('Evidence library',e.documents.map(d=>btn('doc',icon('filings')+esc(d.id+' · '+d.type),'evidence',d.id)).join(''))
 function intelligence(){
 let a=view.analysis
-return `${panel('Ask the evidence',`<p>Local extractive analysis · Up to five passages from this estate. Draft for review.</p>
-<div class="cluster grow"><input aria-label="Question" id="query" maxlength="250" placeholder="What is the savings balance?" value="${esc(view.query)}">${btn('ask','Ask question')}</div>
-<div class="cluster">${['Residence valuations','Will shares','Debt','Appointment'].map(q=>btn('ask',q,'cite',q)).join('')}</div>`)}
-${a?panel('Analysis · '+esc(e.alias),`${!a.facts.length?alertBox(a.summary):a.facts.map(f=>`<p class="fact">${esc(f.text)} ${cite(f.sourceIds)}</p>`).join('')}
-${a.discrepancies.length?alertBox(`<b>Valuation discrepancy</b> · ${a.discrepancies.map(x=>money(x.value)+' '+cite([x.id])).join(' vs ')}<p>Working value ${money(e.assets[0].valueCents)} · ${e.checks.valuation?'Reviewed':'Provisional'}</p>${link('/app/assets','Review asset','inline')}`):''}
+let confClass=a?.confidence?.level==='High'?'conf-high':a?.confidence?.level==='Medium'?'conf-med':'conf-low'
+return `${panel('Ask the evidence',`<p>Local extractive analysis · Synonym normalization, sentence relevance ranking, and estate-scoped citations (up to 5 passages, 180 words max). Draft for review.</p>
+<div class="cluster grow"><input aria-label="Question" id="query" maxlength="250" placeholder="Ask in plain English, e.g. How much cash is in savings?" value="${esc(view.query)}">${btn('ask','Ask question')}</div>
+<div class="cluster">${['Residence valuations','How much cash is in savings?','Who gets what from the will?','What debts are recorded?','Appointment'].map(q=>btn('ask',q,'cite',q)).join('')}</div>`)}
+${a?panel('Analysis · '+esc(e.alias),`${a.confidence?`<div class="conf ${confClass}"><b>Evidence confidence · ${esc(a.confidence.level)} (${a.confidence.score}%)</b><span>${esc(a.confidence.basis)}</span></div>`:''}
+${!a.facts.length?alertBox(a.summary+' — No supported passage in this estate answers that question. Legal deadlines, tax rates, and statutory entitlements require qualified counsel.'):a.facts.map(f=>`<p class="fact">${esc(f.text)} ${cite(f.sourceIds)} <small class="rank-meta">${esc(f.docType||'Source')} · relevance ${f.rank}</small></p>`).join('')}
+${a.discrepancies.length?alertBox(`<b>Valuation discrepancy (${esc([...new Set(a.discrepancies.map(x=>x.category))].join(', '))})</b> · ${a.discrepancies.map(x=>esc(x.category)+' '+money(x.value)+' '+cite([x.id])).join(' vs ')}<p>Working residence value ${money(e.assets[0].valueCents)} · ${e.checks.valuation?'Reviewed':'Provisional'}</p>${link('/app/assets','Review asset','inline')}`):''}
 ${a.facts.length?`<p>Outstanding evidence · ${esc(a.missingEvidence.join(', ')||'None')}</p>${a.suggestedActions.map(t=>esc(t.description)+' · '+esc(t.owner)).join('<br>')}`:''}`,badge('Human review required',true)):''}${docList()}`
 }
 function assets(){
@@ -130,7 +154,16 @@ return `<section class="card">${financial()}${view.calculated?`<h2>Net distribut
 ${table(['Beneficiary','Proposed share (%)','Proposed payout'],e.people.map((p,i)=>[esc(p.alias)+(p.minor?' · Minor':''),field('share'+i,'',p.shareBasisPoints/100,'number','aria-label="'+esc(p.alias)+' share" step=".01" min="0" max="100"'),view.calculated&&r.payouts.length?money(r.payouts[i]):'—']))}
 <p id="unsaved" role="status"></p><p>${e.pathway==='Probate'?'Synthetic will instructions':'Intestacy · Enter only attorney-directed shares'}. No legal defaults. ${cite([e.documents[0].id])} Total ${e.people.reduce((n,p)=>n+p.shareBasisPoints,0)/100}%.</p>
 ${!r.valid?alertBox('Shares must total exactly 100%.'):''}
-<div class="cluster">${act('calc','Calculate distribution','propose')}${btn('account','Print accounting')}${small('accountReview','Review accounting','review')}${small('decision','Review distribution','review','distribution',!view.calculated||!r.eligible)}</div></section>
+<div class="cluster">${act('calc','Calculate distribution','propose')}${btn('account','Print accounting')}${small('accountReview','Review accounting','review')}${r.cashForObligationsShortfall===0&&r.cashForPayoutsShortfall>0&&!e.checks.inKindPlan?small('inKindPlan','Confirm in-kind / liquidation plan','review'):''}${small('decision','Review distribution','review','distribution',!view.calculated||!r.eligible)}</div></section>
+${panel('Liquidity & estate breakdown',table(['Component','Amount','Notes'],[
+ ['Gross probate inventory',money(r.gross),'Included probate assets only'],
+ ['Excluded non-probate assets',money(r.nonProbate),'Designated-beneficiary property outside probate'],
+ ['Verified sole cash (available liquidity)',money(r.liquid),'Cash immediately available for obligations & payouts'],
+ ['Illiquid probate property',money(r.illiquid),'Real property, brokerage, or personalty requiring sale or in-kind transfer'],
+ ['Accepted obligations & reserves',money(r.cost),'Debts, administration expenses, tax & contingency reserves'],
+ ['Cash remaining after obligations',money(r.cashAfterObligations),r.cashForObligationsShortfall?money(r.cashForObligationsShortfall)+' cash shortfall to cover obligations':'Obligations covered by available cash'],
+ ['Proposed net distribution',money(r.net),r.cashForPayoutsShortfall?(e.checks.inKindPlan?'Attorney confirmed in-kind / liquidation plan':money(r.cashForPayoutsShortfall)+' requires liquidation or attorney in-kind plan'):'Fully covered by available cash']
+]))}
 ${panel('Approval safeguards',(!r.eligible?why():'')+issues(),badge(e.distribution.approvalStatus))}`
 }
 function timeline(){
@@ -156,11 +189,12 @@ ${audit?panel('Same-origin route checker','<p>Fetch each public route and verify
 const tour=[['/app/estates','Check readiness','Open the Bennett checklist and inspect missing appointment evidence.'],['/app/intelligence','Generate summary','Open DOC-03 and compare the appraisal.'],['/app/filings','Prepare filing packet','Check the draft and record verified supporting items.'],['/app/assets','Reconcile assets','Compare the inventory with the source documents.'],['/app/distribution','Calculate distribution','Inspect the balance, payouts and approval blockers.'],['/app/communications','Draft update','Review the recipient and save a synthetic draft.']]
 function workspace(){
 let k=path.split('/')[2]||'overview',c=claims.find(x=>x.key===k)
-let bar=`<div class="tools">${can('read')?picker():''}${rolePicker()}${btn('tour','Guided tour','small')}${btn('reset','Reset demo','small')}</div>`
+let bPicker=()=>`<label>Demo beneficiary<select id="beneficiary">${e.people.map(x=>`<option value="${x.id}" ${(s.beneficiaryId||e.people[0].id)===x.id?'selected':''}>${esc(x.alias)}</option>`).join('')}</select></label>`
+let bar=`<div class="tools">${can('read')?picker():bPicker()}${rolePicker()}${btn('tour','Guided tour','small')}${btn('reset','Reset demo','small')}</div>`
 if(!can('read'))return bar+personal()
 let actions={estates:()=>act('ready',c.action,'read'),intelligence:()=>act('summary',c.action,'read'),assets:()=>act('sample',e.assets.some(a=>a.category==='Vehicle')?'Vehicle added':c.action,'preview','',e.assets.some(a=>a.category==='Vehicle')),filings:()=>act('packet',c.action),communications:()=>act('draft',c.action),distribution:()=>act('calc',c.action,'propose'),timeline:()=>btn('late',view.late?'Show all':c.action,'primary')}
-let pages={intelligence,assets,filings,communications,distribution,timeline,estates:()=>overview()+panel('Estate portfolio',table(['Estate','Docket','Pathway','Stage','Owner',''],s.estates.map(x=>[esc(x.alias),x.id,x.pathway,x.stage,x.owner,btn('choose',x===e?'Selected':'Open','small',x.id,x===e)])))+docList(),
-overview:()=>overview()+panel('Recent activity',table(['Time','Actor','Action'],s.events.filter(x=>x.entityId===e.id).slice(0,5).map(x=>[esc(x.timestamp),esc(x.actor),esc(x.action)])))+panel('Packet review',`<p>Started ${esc(e.opened)} · ${e.elapsed==null?'No measured review yet':e.elapsed+' seconds to reviewed status packet'} · ${r.blockers.length} unresolved checks · ${r.difference===0?'Payouts reconcile':'No valid reconciliation'}</p>${btn('status','Review status packet')}`)}
+let pages={intelligence,assets,filings,communications,distribution,timeline,estates:()=>lifecycle()+overview()+panel('Estate portfolio',table(['Estate','Docket','Pathway','Stage','Owner',''],s.estates.map(x=>[esc(x.alias),x.id,x.pathway,x.stage,x.owner,btn('choose',x===e?'Selected':'Open','small',x.id,x===e)])))+docList(),
+overview:()=>lifecycle()+overview()+panel('Recent activity',table(['Time','Actor','Action'],s.events.filter(x=>x.entityId===e.id).slice(0,5).map(x=>[esc(x.timestamp),esc(x.actor),esc(x.action)])))+panel('Packet review',`<p>Started ${esc(e.opened)} · ${e.elapsed==null?'No measured review yet':e.elapsed+' seconds to reviewed status packet'} · ${r.blockers.length} unresolved checks · ${r.difference===0?'Payouts reconcile':'No valid reconciliation'}</p>${btn('status','Review status packet')}`)}
 return `<nav class="subnav">${[['overview','Overview','/app'],...claims.slice(0,7).map((a,i)=>[a.key,['Estates','Intelligence','Assets','Filings','Messages','Distribution','Timeline'][i],a.path])].map(([name,title,url])=>link(url,icon(name)+title,name===k?'current':'')).join('')}</nav>${bar}
 ${s.tour!=null?`<div class="alert row"><div>${s.tour+1}/6 · <b>${tour[s.tour][1]}</b><p>${tour[s.tour][2]}</p></div><div>${btn('skip','Skip','small')} ${btn('nextTour',s.tour===5?'Finish':'Next','small')}</div></div>`:''}
 ${c?mast(esc(e.alias)+' · '+e.id,c.title,'',actions[k]()):mast('New York · '+e.id,'Estate overview','',btn('status','Status packet'))}
@@ -218,6 +252,7 @@ document.addEventListener('change',ev=>{
  let {id,value}=ev.target
  if(id==='role'&&roles.includes(value)){let old=s.role;s.role=value;log('Demo role changed',value,[],'Recorded',old);view={};render()}
  if(id==='estate')dispatch('choose',value)
+ if(id==='beneficiary'&&e.people.some(x=>x.id===value)){s.beneficiaryId=value;save();render()}
  if(id==='person'){view.recipient=value;render()}
  if(id==='adoption'){view.adoption=Number(value);render();$('#adoption').focus()}
 })
@@ -256,7 +291,7 @@ function decision(k){
  modal('Review '+k,html+(ok?'':alertBox('Approval blocked until all prerequisites are complete.'))+field('reason','Required review reason')+btn('approve','Approve simulation','primary',k,!ok)+' '+btn('reject','Reject','',k))
 }
 const gates={
- read:'ready why doc summary ask status account choose tour nextTour',preview:'sample',propose:'calc',inventory:'editAsset saveAsset editCost saveCost',prepare:'packet checklist draft saveMessage printPacket printMessage',review:'decision approve reject accountReview confirmAccounting confirmStatus authority closeEstate',task:'complete newTask saveTask',audit:'evaluate event filter clear exportEvents',settings:'exportData'
+ read:'ready why doc summary ask status account choose tour nextTour',preview:'sample',propose:'calc',inventory:'editAsset saveAsset editCost saveCost',prepare:'packet checklist draft saveMessage printPacket printMessage',review:'decision approve reject accountReview confirmAccounting inKindPlan confirmInKind confirmStatus authority closeEstate',task:'complete newTask saveTask',audit:'evaluate event filter clear exportEvents',settings:'exportData'
 }
 async function dispatch(a,id=''){
 try{
@@ -358,13 +393,24 @@ try{
  case 'confirmAccounting':{
  let reason=textField('reason');e.checks.accounting=true;log('Accounting reviewed',reason,e.assets.map(a=>a.documentId),'Approved');break
  }
+ case 'inKindPlan':return modal('Confirm in-kind / liquidation plan',`<p>Verified cash (${money(r.liquid)}) covers accepted obligations & reserves (${money(r.cost)}), leaving ${money(r.cashAfterObligations)} cash and ${money(r.illiquid)} in illiquid property toward ${money(r.net)} proposed distributions.</p>`+field('reason','Attorney plan note (e.g., partial in-kind transfer or scheduled sale)')+btn('confirmInKind','Confirm plan','primary'))
+ case 'confirmInKind':{
+ let reason=textField('reason');e.checks.inKindPlan=true;log('In-kind / liquidation plan confirmed',reason,[record('Liquidity plan',reason)],'Approved');break
+ }
  case 'decision':return decision(id)
  case 'approve':case 'reject':{
  let reason=textField('reason'),ok=a==='approve'
  requireThat(!ok||(id==='filing'?e.filing.prepared&&!missing(e).length:id==='message'?!!e.message.draft:id==='distribution'&&r.eligible&&e.distribution.allocations.length&&r.difference===0),'Prerequisites missing')
  let next=ok?'Approved':'Rejected'
- if(id==='filing'){e.filing.status=next;e.filing.reviewer=role;e.distribution.approvalStatus='Pending';e.message.draft='';e.message.approvalStatus='Pending';e.stage=ok?'Packet reviewed':'Review pending'}
- else e[id].approvalStatus=next
+ if(id==='filing'){e.filing.status=next;e.filing.reviewer=role;e.distribution.approvalStatus='Pending';e.message.draft='';e.message.approvalStatus='Pending';e.approvedMessages={};e.stage=ok?'Packet reviewed':'Review pending'}
+ else{
+  e[id].approvalStatus=next
+  if(id==='message'){
+   e.approvedMessages??={}
+   if(ok)e.approvedMessages[e.message.recipientId]={subject:e.message.subject,draft:e.message.draft,recipientId:e.message.recipientId,approvalStatus:'Approved'}
+   else delete e.approvedMessages[e.message.recipientId]
+  }
+ }
  log('Review '+id,reason,[record('Attorney decision',id+' · '+next+' · '+reason)],next);done=next+' · Simulation only';break
  }
  case 'late':view.late=!view.late;done=view.late?'Overdue only':'Showing all tasks';break
