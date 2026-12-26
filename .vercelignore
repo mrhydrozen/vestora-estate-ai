@@ -1,0 +1,5 @@
+HANDOFF.md
+verify.mjs
+.gitignore
+.env*
+*.log
